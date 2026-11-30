@@ -1,6 +1,6 @@
 # Diwoon PixelArt Manager
 
-Lo común a todas las apps está en `..\CLAUDE.md`. Aquí solo lo específico de esta.
+No es un encargo de Fiverr aunque esté en esta carpeta: las reglas de `..\CLAUDE.md` y el workflow de mods no aplican. Lo común a todas las apps está en `C:\src\personal\apps\CLAUDE.md`. Aquí solo lo específico de esta.
 
 ## Qué hace y en qué estado está
 
@@ -37,7 +37,7 @@ DiwoonPixelArtManager\bin\x64\Debug\net10.0-windows10.0.19041.0\win-x64\DiwoonPi
 dotnet publish DiwoonPixelArtManager\DiwoonPixelArtManager.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained -o publish\win-x64
 ```
 
-- Publicar: `git tag v1.2.0 && git push origin v1.2.0`. `.github/workflows/release.yml` genera el zip portable, el
+- Publicar: `git tag v<versión> && git push origin v<versión>` (la versión actual está en el `.csproj`). `.github/workflows/release.yml` genera el zip portable, el
   instalador .exe (Inno Setup, `installer/DiwoonPixelArtManager.iss`) y el .msix firmado con `signtool`
   (`scripts/New-SigningCertificate.ps1`), y crea la release. Cada push deja los mismos archivos como artifacts.
   Para que el certificado del .msix sea siempre el mismo, poner en los secrets del repo `MSIX_CERTIFICATE` (pfx en
