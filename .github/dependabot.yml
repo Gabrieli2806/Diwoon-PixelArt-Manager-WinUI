@@ -1,0 +1,23 @@
+version: 2
+updates:
+  - package-ecosystem: "nuget"
+    directories: ["/**"]
+    schedule: { interval: "weekly", day: "monday" }
+    open-pull-requests-limit: 5
+    ignore:
+      # Windows App SDK 2.x: all apps move together (tools\check-deps.hold.json).
+      - dependency-name: "Microsoft.WindowsAppSDK"
+        update-types: ["version-update:semver-major"]
+    groups:
+      windows-platform:
+        patterns: ["Microsoft.Windows.SDK.BuildTools*", "Microsoft.WindowsAppSDK", "Microsoft.Web.WebView2", "Microsoft.Graphics.Win2D"]
+        update-types: ["minor", "patch"]
+      everything-else:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    # Majors arrive as single pull requests.
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule: { interval: "monthly" }
+    groups: { github-actions: { patterns: ["*"] } }
