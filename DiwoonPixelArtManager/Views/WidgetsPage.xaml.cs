@@ -41,18 +41,35 @@ public sealed partial class WidgetsPage : Page
             _agentFrame = (_agentFrame + 1) % _agentFrames.Count;
             AgentPreview.Source = _agentFrames[_agentFrame];
         };
-        AgentWatcher.Instance.Updated += () => DispatcherQueue.TryEnqueue(UpdateAgentList);
+        AgentWatcher.Instance.Updated += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (IsLoaded && App.IsWindowShown) UpdateAgentList();
+        });
         BuildAgentPreview();
 
         _player.StateChanged += () => DispatcherQueue.TryEnqueue(UpdateToggles);
         _refresh.Tick += async (_, _) => await RefreshAsync();
-        Loaded += (_, _) => { _refresh.Start(); _agentPreviewTimer.Start(); };
-        Unloaded += (_, _) => { _refresh.Stop(); _agentPreviewTimer.Stop(); };
+        Loaded += (_, _) => { _refresh.Start(); ShowOrRest(); };
+        Unloaded += (_, _) => { _refresh.Stop(); _agentPreviewTimer.Stop(); AgentWatcher.Instance.ShownInPage = false; };
         UpdateToggles();
+    }
+
+    /// <summary>The page also counts as loaded with the window hidden; it then draws nothing and follows no conversations.</summary>
+    private bool ShowOrRest()
+    {
+        bool shown = App.IsWindowShown;
+        AgentWatcher.Instance.ShownInPage = shown;
+        if (shown != _agentPreviewTimer.IsEnabled)
+        {
+            if (shown) _agentPreviewTimer.Start();
+            else _agentPreviewTimer.Stop();
+        }
+        return shown;
     }
 
     private async Task RefreshAsync()
     {
+        if (!ShowOrRest()) return;
         int size = _connection.DisplaySize;
 
         var info = NowPlayingService.Instance.Current;

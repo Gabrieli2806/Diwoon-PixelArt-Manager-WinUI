@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Does not reference the app: a WinUI app cannot be loaded by a test host. Its services are compiled in instead,
+       except the ones that draw UI and AppPaths, which TestAppPaths replaces so no test can reach the real data folder. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);CsWinRT1032</NoWarn>
+    <RootNamespace>DiwoonPixelArtManager.Tests</RootNamespace>
+    <!-- SettingsService and AlertService name Windows App SDK types that no test uses: its runtime is not started. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <WindowsAppSdkDeploymentManagerInitialize>false</WindowsAppSdkDeploymentManagerInitialize>
+    <WindowsAppSdkUndockedRegFreeWinRTInitialize>false</WindowsAppSdkUndockedRegFreeWinRTInitialize>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="InTheHand.Net.Bluetooth" Version="4.2.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\DiwoonPixelArtManager\Services\**\*.cs" LinkBase="Linked\Services"
+             Exclude="..\..\DiwoonPixelArtManager\Services\AppPaths.cs;
+                      ..\..\DiwoonPixelArtManager\Services\BitmapFactory.cs;
+                      ..\..\DiwoonPixelArtManager\Services\StartupService.cs;
+                      ..\..\DiwoonPixelArtManager\Services\ThemeService.cs;
+                      ..\..\DiwoonPixelArtManager\Services\TrayService.cs" />
+    <Compile Include="..\..\DiwoonPixelArtManager\Models\**\*.cs" LinkBase="Linked\Models"
+             Exclude="..\..\DiwoonPixelArtManager\Models\GalleryEntry.cs" />
+  </ItemGroup>
+</Project>

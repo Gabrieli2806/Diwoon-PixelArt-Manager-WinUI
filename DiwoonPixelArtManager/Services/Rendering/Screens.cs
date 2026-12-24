@@ -118,7 +118,7 @@ public static class Screens
         _ => AlertBlue
     };
 
-    /// <summary>Minutes over seconds in the phase color, with the time left as a bar along the bottom.</summary>
+    /// <summary>Minutes (up to three digits fit every size) over seconds in the phase color, with the time left as a bar along the bottom.</summary>
     public static byte[] Timer(TimeSpan remaining, double progress, TimerPhase phase, bool paused, int size)
     {
         var canvas = new PixelCanvas(size);
@@ -129,7 +129,7 @@ public static class Screens
         var color = paused ? Label : PhaseColor(phase);
 
         int totalSeconds = (int)Math.Ceiling(remaining.TotalSeconds);
-        string minutes = Math.Min(99, totalSeconds / 60).ToString("00");
+        string minutes = (totalSeconds / 60).ToString("00");
         string seconds = (totalSeconds % 60).ToString("00");
         canvas.DrawText(minutes, (size - PixelFont.Measure(minutes, scale)) / 2, top, color, scale);
         canvas.DrawText(seconds, (size - PixelFont.Measure(seconds, scale)) / 2, second, White, scale);

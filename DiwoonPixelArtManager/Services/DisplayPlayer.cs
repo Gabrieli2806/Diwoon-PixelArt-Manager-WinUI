@@ -20,10 +20,11 @@ public enum PlayerMode
 /// </summary>
 public sealed class DisplayPlayer
 {
-    public static DisplayPlayer Instance { get; } = new();
+    public static DisplayPlayer Instance { get; } = new(DivoomConnection.Instance, SettingsService.Instance, TimeProvider.System);
 
-    private readonly DivoomConnection _connection = DivoomConnection.Instance;
-    private readonly SettingsService _settings = SettingsService.Instance;
+    private readonly DivoomConnection _connection;
+    private readonly SettingsService _settings;
+    private readonly TimeProvider _time;
     private readonly SemaphoreSlim _showLock = new(1, 1);
 
     private DisplayArt? _image;
@@ -31,7 +32,17 @@ public sealed class DisplayPlayer
     private List<string> _slides = [];
     private int _slideIndex;
     private DateTime _nextSlideAt, _nextMonitorAt, _alertUntil;
-    private bool _alertShowing, _restorePending, _screenOff;
+    private int _alertVersion;
+    private bool _alertShowing, _restorePending;
+
+    // LEDs off while the PC is locked: what is wanted, and what this display was last told. They differ when the
+    // display was not reachable at the time; the loop sends the difference as soon as it is.
+    private bool _screenOff, _screenOffSent;
+
+    // The last channel (clock, light, visualizer…) chosen in the app and the display it was sent to. The display does
+    // not say which channel it shows, so this is the only one that can be put back.
+    private sealed record Channel(DeviceEntry Device, Func<IDisplayTransport, Task> Show);
+    private Channel? _channel;
 
     // Generated screens (now playing, timer) are only sent when what they show changes, at most once a second.
     private static readonly TimeSpan MinScreenGap = TimeSpan.FromSeconds(1);
@@ -67,12 +78,26 @@ public sealed class DisplayPlayer
     /// <summary>Raised on a background thread when the display could not be updated.</summary>
     public event Action<string>? Error;
 
+    internal DisplayPlayer(DivoomConnection connection, SettingsService settings, TimeProvider time)
+    {
+        _connection = connection;
+        _settings = settings;
+        _time = time;
+        _connection.ConnectionChanged += OnConnectionChanged;
+    }
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    private void OnConnectionChanged()
+    {
+        if (!_connection.IsConnected) return;
+        // A display that was switched off and on lights up again by itself.
+        if (_screenOff) _screenOffSent = false;
+        if (Mode != PlayerMode.Device || _profile is not null) _restorePending = true;
+    }
+
     public void Start()
     {
-        _connection.ConnectionChanged += () =>
-        {
-            if (_connection.IsConnected && Mode != PlayerMode.Device) _restorePending = true;
-        };
         NowPlayingService.Instance.TrackChanged += async info =>
         {
             if (Mode == PlayerMode.NowPlaying && _settings.Settings.AnnounceTracks)
@@ -93,14 +118,14 @@ public sealed class DisplayPlayer
             await ShowAlertAsync(new DisplayAlert(text, PixelIcons.Bell, color));
             if (!TimerService.Instance.IsActive) ReleaseDisplay();
         };
-        _ = Task.Run(LoopAsync);
+        _ = BackgroundLoop.Start("Updating the display", () => TimeSpan.FromMilliseconds(500), TickAsync);
     }
 
-    /// <summary>Converts a file for the connected display and shows it.</summary>
-    public static Task<DisplayArt> LoadAsync(string path)
+    /// <summary>Converts a file for the connected display.</summary>
+    private Task<DisplayArt> LoadAsync(string path)
     {
-        var s = SettingsService.Instance.Settings;
-        return PixelImageService.LoadForDisplayAsync(path, DivoomConnection.Instance.DisplaySize, s.Scaling, s.Fit);
+        var s = _settings.Settings;
+        return PixelImageService.LoadForDisplayAsync(path, _connection.DisplaySize, s.Scaling, s.Fit);
     }
 
     /// <summary>Shows a picture and keeps it. Returns false when only its first frame could be sent.</summary>
@@ -153,11 +178,33 @@ public sealed class DisplayPlayer
     {
         Mode = PlayerMode.Device;
         StateChanged?.Invoke();
+        // The clock is what the user asked for by stopping, also after a later alert.
+        _channel = null;
         if (_connection.IsConnected && !_alertShowing)
             await RunSafelyAsync(t => t.ShowClockAsync());
     }
 
-    /// <summary>Hands the display to its own channels (used when the user picks a channel on the Device page).</summary>
+    /// <summary>
+    /// Shows one of the display's own channels, picked on the Device page. It replaces whatever was playing and is what
+    /// comes back after an alert. <paramref name="show"/> can run again later on another thread.
+    /// </summary>
+    public async Task ShowChannelAsync(Func<IDisplayTransport, Task> show)
+    {
+        ReleaseDisplay();
+        await _connection.RunAsync(async t =>
+        {
+            await show(t);
+            _channel = new Channel(t.Device, show);
+        });
+    }
+
+    /// <summary>The last channel sent to this display from the app, or its clock when there is none.</summary>
+    private Task<bool> RestoreChannelAsync() => RunSafelyAsync(t =>
+        _channel is { } channel && channel.Device.Kind == t.Device.Kind && channel.Device.Address == t.Device.Address
+            ? channel.Show(t)
+            : t.ShowClockAsync());
+
+    /// <summary>Hands the display to its own channels.</summary>
     public void ReleaseDisplay()
     {
         if (Mode == PlayerMode.Device) return;
@@ -176,7 +223,10 @@ public sealed class DisplayPlayer
     }
 
     /// <summary>Shows the active profile again after its settings were edited.</summary>
-    public void ProfileEdited() => _profileChanged = true;
+    public void ProfileEdited()
+    {
+        if (_profile is not null) _profileChanged = true;
+    }
 
     /// <summary>How many animation frames the connected display takes (1 when it cannot play animations).</summary>
     public int MaxAnimationFrames =>
@@ -214,81 +264,113 @@ public sealed class DisplayPlayer
     {
         if (!_connection.IsConnected || _screenOff) return;
 
+        // The time counts from the end of the send: a scrolling text takes around ten seconds to reach a Bluetooth display.
+        int version = Interlocked.Increment(ref _alertVersion);
+        _alertUntil = DateTime.MaxValue;
         _alertShowing = true;
-        _alertUntil = DateTime.UtcNow.AddSeconds(Math.Clamp(_settings.Settings.AlertSeconds, 2, 60))
-            .AddMilliseconds(art.DelaysMs.Sum() > 1000 ? art.DelaysMs.Sum() : 0);
-        await SendAsync(art);
+        try
+        {
+            await SendAsync(art);
+        }
+        finally
+        {
+            // A newer alert is still being sent and sets its own end.
+            if (version == Volatile.Read(ref _alertVersion))
+                _alertUntil = Now.AddSeconds(Math.Clamp(_settings.Settings.AlertSeconds, 2, 60))
+                    .AddMilliseconds(art.DelaysMs.Sum() > 1000 ? art.DelaysMs.Sum() : 0);
+        }
     }
 
     /// <summary>Turns the LEDs off (PC locked) or back on; content resumes when they come back.</summary>
     public async Task SetScreenAsync(bool on)
     {
-        if (!_connection.IsConnected) return;
         _screenOff = !on;
-        await RunSafelyAsync(t => t.SetScreenAsync(on));
         if (on)
             _restorePending = true;
+        if (_connection.IsConnected)
+            await SendScreenStateAsync();
     }
 
-    private async Task LoopAsync()
+    private async Task SendScreenStateAsync()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-        while (await timer.WaitForNextTickAsync())
+        bool off = false;
+        if (await RunSafelyAsync(t => t.SetScreenAsync(!(off = _screenOff)))) _screenOffSent = off;
+    }
+
+    /// <summary>One round of the loop: sends what is due.</summary>
+    internal async Task TickAsync()
+    {
+        if (!_connection.IsConnected) return;
+        if (_screenOff != _screenOffSent) await SendScreenStateAsync();
+        if (_screenOff) return;
+        var now = Now;
+
+        if (_alertShowing)
         {
-            if (!_connection.IsConnected || _screenOff) continue;
-            var now = DateTime.UtcNow;
-
-            if (_alertShowing)
-            {
-                if (now < _alertUntil) continue;
-                _alertShowing = false;
-                _restorePending = true;
-            }
-
-            bool restore = _restorePending || _profileChanged;
-            _restorePending = false;
-            _profileChanged = false;
-
-            if (_attention is { } attention)
-            {
-                if (restore || _attentionChanged)
-                {
-                    _attentionChanged = false;
-                    await SendAsync(attention);
-                }
-                continue;
-            }
-
-            if (_profileScreenOff && (_profile is null || _profile.Screen != ProfileScreen.ScreenOff))
-            {
-                _profileScreenOff = false;
-                await RunSafelyAsync(t => t.SetScreenAsync(true));
-            }
-            if (_profile is { } profile)
-            {
-                await ShowProfileAsync(profile, restore, now);
-                continue;
-            }
-
-            switch (Mode)
-            {
-                case PlayerMode.Image when restore && _image is not null:
-                    await SendAsync(_image);
-                    break;
-                case PlayerMode.Slideshow when restore || now >= _nextSlideAt:
-                    await NextSlideAsync(advance: !restore);
-                    break;
-                case PlayerMode.Monitor when restore || now >= _nextMonitorAt:
-                    await ShowMonitorAsync();
-                    break;
-                case PlayerMode.NowPlaying or PlayerMode.Timer:
-                    await ShowScreenAsync(restore, Mode);
-                    break;
-                case PlayerMode.Device when restore:
-                    await RunSafelyAsync(t => t.ShowClockAsync());
-                    break;
-            }
+            if (now < _alertUntil) return;
+            _alertShowing = false;
+            _restorePending = true;
         }
+
+        bool restore = _restorePending || _profileChanged;
+        _restorePending = false;
+        _profileChanged = false;
+
+        if (_attention is { } attention)
+        {
+            if (restore || _attentionChanged)
+            {
+                _attentionChanged = false;
+                await SendAsync(attention);
+            }
+            return;
+        }
+
+        if (_profileScreenOff && (_profile is null || _profile.Screen != ProfileScreen.ScreenOff))
+        {
+            // Kept until it is sent, so a display lost right now is lit when it comes back.
+            if (await RunSafelyAsync(t => t.SetScreenAsync(true))) _profileScreenOff = false;
+        }
+        if (_profile is { } profile)
+        {
+            await ShowProfileAsync(profile, restore, now);
+            return;
+        }
+
+        switch (Mode)
+        {
+            case PlayerMode.Image when restore && _image is not null:
+                await SendAsync(await FitToDisplayAsync(_image, _imagePath));
+                break;
+            case PlayerMode.Slideshow when restore || now >= _nextSlideAt:
+                await NextSlideAsync(advance: !restore);
+                break;
+            case PlayerMode.Monitor when restore || now >= _nextMonitorAt:
+                await ShowMonitorAsync();
+                break;
+            case PlayerMode.NowPlaying or PlayerMode.Timer:
+                await ShowScreenAsync(restore, Mode);
+                break;
+            case PlayerMode.Device when restore:
+                if (!await RestoreChannelAsync()) _restorePending = true;
+                break;
+        }
+    }
+
+    /// <summary>The picture for the display connected now, which may have another size than the one it was made for.</summary>
+    private async Task<DisplayArt> FitToDisplayAsync(DisplayArt art, string? path)
+    {
+        int size = _connection.DisplaySize;
+        if (art.Size == size) return art;
+        try
+        {
+            if (path is not null) return await LoadAsync(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // The file is gone; the converted picture is scaled instead.
+        }
+        return PixelImageService.Resize(art, size, _settings.Settings.Scaling);
     }
 
     private async Task ShowProfileAsync(AppProfile profile, bool force, DateTime now)
@@ -323,7 +405,7 @@ public sealed class DisplayPlayer
     /// <summary>A profile's folder plays as its own slideshow, independent of the gallery slideshow.</summary>
     private async Task NextProfileSlideAsync(AppProfile profile, bool advance)
     {
-        _profileSlideAt = DateTime.UtcNow.AddSeconds(Math.Clamp(_settings.Settings.SlideshowSeconds, 3, 3600));
+        _profileSlideAt = Now.AddSeconds(Math.Clamp(_settings.Settings.SlideshowSeconds, 3, 3600));
         var items = string.IsNullOrEmpty(profile.FolderPath) ? [] : LibraryService.Instance.ItemsIn(profile.FolderPath)
             .OrderBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         if (items.Count == 0) return;
@@ -366,7 +448,7 @@ public sealed class DisplayPlayer
 
     private async Task NextSlideAsync(bool advance)
     {
-        _nextSlideAt = DateTime.UtcNow.AddSeconds(Math.Clamp(_settings.Settings.SlideshowSeconds, 3, 3600));
+        _nextSlideAt = Now.AddSeconds(Math.Clamp(_settings.Settings.SlideshowSeconds, 3, 3600));
         if (_slides.Count == 0) return;
         if (advance && _image is not null)
             _slideIndex = (_slideIndex + 1) % _slides.Count;
@@ -392,7 +474,7 @@ public sealed class DisplayPlayer
 
     private async Task ShowMonitorAsync()
     {
-        _nextMonitorAt = DateTime.UtcNow.AddSeconds(Math.Clamp(_settings.Settings.MonitorIntervalSeconds, 1, 60));
+        _nextMonitorAt = Now.AddSeconds(Math.Clamp(_settings.Settings.MonitorIntervalSeconds, 1, 60));
         if (SystemMonitorService.Instance.Latest is not { } sample) return;
         int size = _connection.DisplaySize;
         await SendAsync(new DisplayArt(size, [Screens.Monitor(sample, size)], [1000]));
@@ -400,13 +482,13 @@ public sealed class DisplayPlayer
 
     private async Task ShowScreenAsync(bool force, PlayerMode screen)
     {
-        if (!force && DateTime.UtcNow - _lastScreenAt < MinScreenGap) return;
+        if (!force && Now - _lastScreenAt < MinScreenGap) return;
         int size = _connection.DisplaySize;
         var (key, pixels) = screen == PlayerMode.Timer ? RenderTimer(size) : await RenderNowPlayingAsync(size);
         if (!force && key == _lastScreenKey) return;
 
         _lastScreenKey = key;
-        _lastScreenAt = DateTime.UtcNow;
+        _lastScreenAt = Now;
         await SendAsync(new DisplayArt(size, [pixels], [1000]));
     }
 
@@ -451,16 +533,22 @@ public sealed class DisplayPlayer
         return complete;
     }
 
-    private async Task RunSafelyAsync(Func<IDisplayTransport, Task> command)
+    /// <summary>
+    /// Runs a command without throwing. Returns false when it did not reach the display because the connection was lost;
+    /// a command the display refuses counts as delivered, since repeating it changes nothing.
+    /// </summary>
+    private async Task<bool> RunSafelyAsync(Func<IDisplayTransport, Task> command)
     {
         await _showLock.WaitAsync();
         try
         {
             await _connection.RunAsync(command);
+            return true;
         }
         catch (InvalidOperationException ex)
         {
             Error?.Invoke(ex.Message);
+            return ex is not DeviceLostException;
         }
         finally
         {

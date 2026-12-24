@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace DiwoonPixelArtManager.Services;
 
 /// <summary>
@@ -15,6 +17,15 @@ public static class DivoomProtocol
     // Every frame uses a palette padded to 255 entries, so each pixel is exactly one byte.
     private const int PaletteSize = 255;
     private const int AnimationChunkSize = 200;
+
+    // Each 16×16 frame is a 7-byte header, the palette and one byte per pixel.
+    private const int AnimationFrameSize = 7 + PaletteSize * 3 + 16 * 16;
+
+    /// <summary>
+    /// Longest animation the packets can describe: the chunk number is one byte and the total length two.
+    /// Longer ones are sampled down to this.
+    /// </summary>
+    public const int MaxAnimationFrames = 256 * AnimationChunkSize / AnimationFrameSize;
 
     public static byte[] BuildPacket(byte command, ReadOnlySpan<byte> args)
     {
@@ -78,19 +89,24 @@ public static class DivoomProtocol
     /// <summary>
     /// Looping animation for 16×16 displays. Returns one packet per 200-byte chunk; send them in order.
     /// </summary>
-    public static IReadOnlyList<byte[]> Animation(DisplayArt animation)
+    /// <param name="compact">
+    /// Each frame carries only the colors it has and each pixel only the bits they need, as RomRider's notes describe and
+    /// other programs send. Otherwise frames have the fixed size the app has always sent.
+    /// </param>
+    public static IReadOnlyList<byte[]> Animation(DisplayArt animation, bool compact = false)
     {
+        animation = animation.LimitFrames(MaxAnimationFrames);
         var data = new List<byte>();
         for (int i = 0; i < animation.Frames.Count; i++)
         {
-            var (palette, pixels) = Quantize(animation.Frames[i]);
+            var (palette, pixels) = compact ? QuantizeCompact(animation.Frames[i]) : Quantize(animation.Frames[i]);
             int frameSize = 7 + palette.Length + pixels.Length;
 
             data.Add(0xAA);
             AddUInt16(data, frameSize);
             AddUInt16(data, Math.Clamp(animation.DelaysMs[i], 1, ushort.MaxValue));
             data.Add(0x00); // reset the palette on every frame
-            data.Add(PaletteSize);
+            data.Add((byte)(palette.Length / 3));
             data.AddRange(palette);
             data.AddRange(pixels);
         }
@@ -111,14 +127,31 @@ public static class DivoomProtocol
     private static (byte[] Palette, byte[] Pixels) Quantize(byte[] rgbFrame)
     {
         var (colors, indices) = ColorQuantizer.Quantize(rgbFrame, PaletteSize);
-        var palette = new byte[PaletteSize * 3];
+        return (PaletteBytes(colors, PaletteSize), indices);
+    }
+
+    /// <summary>As many bits per pixel as the palette needs (at least one), the first pixel in the lowest bits of each byte.</summary>
+    private static (byte[] Palette, byte[] Pixels) QuantizeCompact(byte[] rgbFrame)
+    {
+        var (colors, indices) = ColorQuantizer.Quantize(rgbFrame, PaletteSize);
+        int bits = Math.Max(1, BitOperations.Log2((uint)colors.Length - 1) + 1);
+        var pixels = new byte[(indices.Length * bits + 7) / 8];
+        for (int i = 0, at = 0; i < indices.Length; i++)
+            for (int bit = 0; bit < bits; bit++, at++)
+                pixels[at / 8] |= (byte)(((indices[i] >> bit) & 1) << (at % 8));
+        return (PaletteBytes(colors, colors.Length), pixels);
+    }
+
+    private static byte[] PaletteBytes(int[] colors, int size)
+    {
+        var palette = new byte[size * 3];
         for (int i = 0; i < colors.Length; i++)
         {
             palette[i * 3] = (byte)(colors[i] >> 16);
             palette[i * 3 + 1] = (byte)(colors[i] >> 8);
             palette[i * 3 + 2] = (byte)colors[i];
         }
-        return (palette, indices);
+        return palette;
     }
 
     private static void AddUInt16(List<byte> buffer, int value)

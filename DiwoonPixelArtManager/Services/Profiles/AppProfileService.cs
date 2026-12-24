@@ -27,23 +27,11 @@ public sealed class AppProfileService
     {
         if (_started) return;
         _started = true;
-        _ = Task.Run(LoopAsync);
-    }
-
-    private async Task LoopAsync()
-    {
-        using var timer = new PeriodicTimer(CheckInterval);
-        while (await timer.WaitForNextTickAsync())
+        _ = BackgroundLoop.Start("Checking app profiles", () => CheckInterval, () =>
         {
-            try
-            {
-                Check();
-            }
-            catch (Exception ex)
-            {
-                AppLog.Write("Checking app profiles failed", ex);
-            }
-        }
+            Check();
+            return Task.CompletedTask;
+        });
     }
 
     private void Check()

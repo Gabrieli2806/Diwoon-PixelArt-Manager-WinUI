@@ -1,6 +1,6 @@
 # Diwoon PixelArt Manager
 
-No es un encargo de Fiverr aunque esté en esta carpeta: las reglas de `..\CLAUDE.md` y el workflow de mods no aplican. Lo común a todas las apps está en `C:\src\personal\apps\CLAUDE.md`. Aquí solo lo específico de esta.
+Lo común a todas las apps está en `..\CLAUDE.md`. Aquí solo lo específico de esta.
 
 ## Qué hace y en qué estado está
 
@@ -62,8 +62,8 @@ dotnet publish DiwoonPixelArtManager\DiwoonPixelArtManager.csproj -c Release -p:
 - `Services/Profiles/`: `AppProfileService` mira cada segundo la app en primer plano (y cada 3 s las que corren) y
   pasa el perfil a `DisplayPlayer.SetProfile`; con la ventana de esta app delante no cambia nada. `DesktopApps`
   (ventanas y procesos, adaptado de GCapture), `AppIconService` (icono del .exe vía la shell).
-- `Services/Agents/`: lectura (solo lectura) de los transcripts de Claude Code, Codex y Antigravity, portada de
-  `C:\src\personal\apps\AI-live-preview\server\sources`. `AgentAlertService`: "te necesita" se queda en pantalla
+- `Services/Agents/`: lectura (solo lectura) de los transcripts de Claude Code, Codex y Antigravity.
+  `AgentAlertService`: "te necesita" se queda en pantalla
   (`DisplayPlayer.SetAttention`) mientras dure y pasa de 8 s (Claude marca "esperando" unos segundos mientras revisa
   permisos solo); terminado / error se reproducen una vez. Animaciones en `Services/Rendering/AgentScreens.cs`.
   El log anota por qué una sesión pasa a "esperando".

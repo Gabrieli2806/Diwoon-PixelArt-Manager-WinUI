@@ -6,7 +6,8 @@ using InTheHand.Net.Sockets;
 namespace DiwoonPixelArtManager.Services;
 
 /// <summary>Bluetooth (RFCOMM serial) displays: Pixoo, Pixoo-Max, Timebox Evo, Ditoo…</summary>
-public sealed class BluetoothTransport(DeviceEntry device) : IDisplayTransport
+/// <param name="compactAnimations">Whether animations carry only the colors they use (<see cref="DivoomProtocol.Animation"/>); asked on every send.</param>
+public sealed class BluetoothTransport(DeviceEntry device, Func<bool> compactAnimations) : IDisplayTransport
 {
     // Divoom's Bluetooth vendor prefix (11:75:58); the name check covers devices sold under other prefixes.
     private const string DivoomAddressPrefix = "117558";
@@ -18,6 +19,7 @@ public sealed class BluetoothTransport(DeviceEntry device) : IDisplayTransport
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private BluetoothClient? _client;
     private Stream? _stream;
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public DeviceEntry Device { get; } = device;
 
@@ -65,7 +67,34 @@ public sealed class BluetoothTransport(DeviceEntry device) : IDisplayTransport
             throw;
         }
         _client = client;
-        _stream = client.GetStream();
+        Attach(client.GetStream() ?? throw new DeviceLostException("The display closed the connection."));
+    }
+
+    public Task Closed => _closed.Task;
+
+    /// <summary>Starts using an open connection.</summary>
+    internal void Attach(Stream stream)
+    {
+        _stream = stream;
+        _ = ReadUntilClosedAsync(stream);
+    }
+
+    /// <summary>
+    /// Keeps a read pending, which is how Windows tells that the display went away without writing anything to it.
+    /// The display's own messages (the channel it shows, its brightness) are not used.
+    /// </summary>
+    private async Task ReadUntilClosedAsync(Stream stream)
+    {
+        var buffer = new byte[1024];
+        try
+        {
+            while (await stream.ReadAsync(buffer) > 0) { }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // The link dropped, or this side closed it.
+        }
+        _closed.TrySetResult();
     }
 
     public void Dispose()
@@ -108,7 +137,7 @@ public sealed class BluetoothTransport(DeviceEntry device) : IDisplayTransport
         bool isLarge = art.Size > 16;
         if (art.IsAnimated && !isLarge)
         {
-            await SendAllAsync(DivoomProtocol.Animation(art));
+            await SendAllAsync(DivoomProtocol.Animation(art, compactAnimations()));
             return true;
         }
         await SendAsync(DivoomProtocol.Image(art.Frames[0], isLarge));

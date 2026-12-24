@@ -37,6 +37,9 @@ public sealed class WifiTransport(DeviceEntry device) : IDisplayTransport
             .ToList();
     }
 
+    /// <summary>Never: each command is a request of its own, so there is no open connection that could end.</summary>
+    public Task Closed { get; } = new TaskCompletionSource().Task;
+
     public async Task ConnectAsync()
     {
         await PostAsync(new JsonObject { ["Command"] = "Channel/GetAllConf" });
@@ -94,17 +97,9 @@ public sealed class WifiTransport(DeviceEntry device) : IDisplayTransport
 
     public async Task<bool> ShowArtAsync(DisplayArt art)
     {
-        var frames = art.Frames;
-        var delays = art.DelaysMs;
-        if (frames.Count > MaxFrames)
-        {
-            // Keep the animation's length: sample frames evenly and lengthen each kept one.
-            double step = (double)frames.Count / MaxFrames;
-            var picked = Enumerable.Range(0, MaxFrames).Select(i => (int)(i * step)).ToList();
-            frames = picked.Select(i => art.Frames[i]).ToList();
-            delays = picked.Select(i => (int)(art.DelaysMs[i] * step)).ToList();
-        }
-        int speed = (int)delays.Average();
+        var limited = art.LimitFrames(MaxFrames);
+        var frames = limited.Frames;
+        int speed = (int)limited.DelaysMs.Average();
 
         await _sendLock.WaitAsync();
         try

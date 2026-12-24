@@ -19,6 +19,7 @@ public sealed partial class SettingsPage : Page
         Select(FitCombo, s.Fit.ToString());
         SlideshowBox.Value = s.SlideshowSeconds;
         ShuffleToggle.IsOn = s.SlideshowShuffle;
+        CompactToggle.IsOn = s.CompactAnimations;
         TrayToggle.IsOn = s.CloseToTray;
         AutoConnectToggle.IsOn = s.AutoConnect;
         BridgeToggle.IsOn = s.HttpBridgeEnabled;
@@ -54,6 +55,7 @@ public sealed partial class SettingsPage : Page
         if (!_loaded) return;
         var s = _settings.Settings;
         s.SlideshowShuffle = ShuffleToggle.IsOn;
+        s.CompactAnimations = CompactToggle.IsOn;
         s.CloseToTray = TrayToggle.IsOn;
         s.AutoConnect = AutoConnectToggle.IsOn;
         _settings.Save();

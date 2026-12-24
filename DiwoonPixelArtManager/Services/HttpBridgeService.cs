@@ -10,10 +10,15 @@ namespace DiwoonPixelArtManager.Services;
 ///   POST /notify?text=..&amp;icon=..&amp;color=RRGGBB  shows an alert for a few seconds, then the previous content
 ///   POST /cmd?cmd=NN                            Bluetooth: body = command arguments, wrapped in a Divoom packet
 ///   POST /raw                                   Bluetooth: body = complete packet; Wi-Fi: body = JSON command
+/// Browsers add an Origin header to what a web page sends to another site; those requests are refused, or any page
+/// open in the browser could drive the display. Scripts and command-line tools do not send it.
 /// </summary>
 public sealed class HttpBridgeService
 {
     public static HttpBridgeService Instance { get; } = new();
+
+    /// <summary>Far above any picture worth sending to a 64×64 display.</summary>
+    internal const int MaxBodyBytes = 32 * 1024 * 1024;
 
     private HttpListener? _listener;
 
@@ -63,7 +68,16 @@ public sealed class HttpBridgeService
             {
                 return;
             }
-            await HandleAsync(context);
+            try
+            {
+                await HandleAsync(context);
+            }
+            catch (Exception ex)
+            {
+                // One request must not stop the server. A caller that hangs up halfway is normal and not logged.
+                if (ex is not HttpListenerException) AppLog.WriteDetailed($"HTTP API request {context.Request.Url?.AbsolutePath} failed", ex);
+                context.Response.Abort();
+            }
         }
     }
 
@@ -78,6 +92,27 @@ public sealed class HttpBridgeService
         return new RgbColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
     }
 
+    private sealed class RequestRefusedException(int status, string message) : Exception(message)
+    {
+        public int Status => status;
+    }
+
+    /// <summary>Reads the body up to the limit. The announced length is not enough: a chunked request has none.</summary>
+    private static async Task<MemoryStream> ReadBodyAsync(HttpListenerRequest request)
+    {
+        var body = new MemoryStream();
+        var buffer = new byte[81920];
+        long expected = request.ContentLength64;
+        while (expected <= MaxBodyBytes)
+        {
+            int read = await request.InputStream.ReadAsync(buffer);
+            if (read == 0) return body;
+            body.Write(buffer, 0, read);
+            expected = Math.Max(expected, body.Length);
+        }
+        throw new RequestRefusedException(413, $"The body is larger than {MaxBodyBytes / 1024 / 1024} MB.");
+    }
+
     private static async Task HandleAsync(HttpListenerContext context)
     {
         int status = 200;
@@ -87,8 +122,10 @@ public sealed class HttpBridgeService
             if (context.Request.HttpMethod != "POST")
                 throw new ArgumentException("Use POST.");
 
-            using var body = new MemoryStream();
-            await context.Request.InputStream.CopyToAsync(body);
+            if (context.Request.Headers["Origin"] is not null)
+                throw new RequestRefusedException(403, "Requests from web pages are not accepted.");
+
+            using var body = await ReadBodyAsync(context.Request);
             var query = context.Request.QueryString;
             var connection = DivoomConnection.Instance;
 
@@ -125,6 +162,11 @@ public sealed class HttpBridgeService
                     break;
             }
         }
+        catch (RequestRefusedException ex)
+        {
+            status = ex.Status;
+            message = ex.Message;
+        }
         catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
         {
             status = 400;
@@ -140,14 +182,7 @@ public sealed class HttpBridgeService
         context.Response.StatusCode = status;
         context.Response.ContentType = "text/plain; charset=utf-8";
         context.Response.ContentLength64 = bytes.Length;
-        try
-        {
-            await context.Response.OutputStream.WriteAsync(bytes);
-            context.Response.Close();
-        }
-        catch (HttpListenerException)
-        {
-            // The caller closed the connection before reading the answer.
-        }
+        await context.Response.OutputStream.WriteAsync(bytes);
+        context.Response.Close();
     }
 }

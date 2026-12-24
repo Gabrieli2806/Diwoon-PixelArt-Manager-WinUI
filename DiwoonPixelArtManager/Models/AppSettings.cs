@@ -12,6 +12,9 @@ public sealed class AppSettings
     public ScalingMode Scaling { get; set; } = ScalingMode.Pixel;
     public FitMode Fit { get; set; } = FitMode.Fit;
 
+    /// <summary>Bluetooth animations with only the colors each frame uses: far less to send when they are few. Off until tried on a real display.</summary>
+    public bool CompactAnimations { get; set; }
+
     public int SlideshowSeconds { get; set; } = 30;
     public bool SlideshowShuffle { get; set; }
 

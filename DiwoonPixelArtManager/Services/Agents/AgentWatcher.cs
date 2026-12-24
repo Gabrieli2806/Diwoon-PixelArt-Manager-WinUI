@@ -21,6 +21,23 @@ public sealed class AgentWatcher
     private DateTime _discoveredAt = DateTime.MinValue;
     private bool _baselineDone, _started;
 
+    private readonly Func<bool> _alertsEnabled;
+    private readonly Func<DateTime, IEnumerable<(string Id, AgentKind Agent, string File)>> _discover;
+
+    private AgentWatcher() : this(() => SettingsService.Instance.Settings.AgentAlertsEnabled, AgentSources.Discover) { }
+
+    internal AgentWatcher(Func<bool> alertsEnabled, Func<DateTime, IEnumerable<(string Id, AgentKind Agent, string File)>> discover)
+    {
+        _alertsEnabled = alertsEnabled;
+        _discover = discover;
+    }
+
+    /// <summary>Set while a page lists the conversations, which it does also with the alerts off.</summary>
+    public bool ShownInPage { get; set; }
+
+    /// <summary>Conversations whose transcripts are being read.</summary>
+    internal int Following => _sessions.Count;
+
     /// <summary>Conversations active in the last day, refreshed every second.</summary>
     public IReadOnlyList<AgentSnapshot> Snapshot { get; private set; } = [];
 
@@ -34,33 +51,41 @@ public sealed class AgentWatcher
     {
         if (_started) return;
         _started = true;
-        _ = Task.Run(LoopAsync);
-    }
-
-    private async Task LoopAsync()
-    {
-        using var timer = new PeriodicTimer(PollInterval);
-        do
+        _ = BackgroundLoop.Start("Reading AI agent transcripts", () => PollInterval, () =>
         {
-            try
-            {
-                Refresh();
-            }
-            catch (Exception ex)
-            {
-                AppLog.Write("Reading AI agent transcripts failed", ex);
-            }
-        }
-        while (await timer.WaitForNextTickAsync());
+            Tick(DateTime.UtcNow);
+            return Task.CompletedTask;
+        });
     }
 
-    private void Refresh()
+    /// <summary>Reads the transcripts while someone uses them; otherwise forgets them, and starts from a new baseline later.</summary>
+    internal void Tick(DateTime now)
     {
-        var now = DateTime.UtcNow;
+        if (_alertsEnabled() || ShownInPage)
+        {
+            Refresh(now);
+            return;
+        }
+        if (!_baselineDone) return;
+        _sessions.Clear();
+        _previous.Clear();
+        _discoveredAt = DateTime.MinValue;
+        _baselineDone = false;
+        Snapshot = [];
+        Updated?.Invoke();
+    }
+
+    private void Refresh(DateTime now)
+    {
         if (now - _discoveredAt > DiscoveryInterval)
         {
             _discoveredAt = now;
-            foreach (var (id, agent, file) in AgentSources.Discover(now))
+            foreach (var old in _sessions.Values.Where(s => !AgentSources.IsRecent(s.File, now)).ToList())
+            {
+                _sessions.Remove(old.Id);
+                _previous.Remove(old.Id);
+            }
+            foreach (var (id, agent, file) in _discover(now))
                 if (!_sessions.ContainsKey(id)) _sessions[id] = new AgentSession(id, agent, file);
         }
 
@@ -77,7 +102,7 @@ public sealed class AgentWatcher
             bool known = _previous.TryGetValue(session.Id, out var before);
             _previous[session.Id] = status;
             if (status == AgentStatus.Waiting && before != AgentStatus.Waiting)
-                AppLog.Write($"{session.Agent} {session.Project} waits: phase {session.Phase}, pending "
+                AppLog.Write($"{session.Agent} waits: phase {session.Phase}, pending "
                     + string.Join(", ", session.Pending.Values.Select(p => $"{p.Kind} for {(now - p.At).TotalSeconds:0}s")));
             if (!_baselineDone || (known && before == status) || (!known && status != AgentStatus.Waiting)) continue;
 

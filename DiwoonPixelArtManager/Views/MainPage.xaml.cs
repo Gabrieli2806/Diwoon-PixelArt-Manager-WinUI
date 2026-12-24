@@ -16,6 +16,24 @@ public sealed partial class MainPage : Page
         SettingsService.Instance.SettingsChanged += UpdateStatus;
         NavView.SelectedItem = GalleryItem;
         UpdateStatus();
+        // After the first page, which is what loads the gallery.
+        DataFileProblems.Changed += () => DispatcherQueue.TryEnqueue(UpdateDataNotice);
+        UpdateDataNotice();
+    }
+
+    /// <summary>Says when the settings or the gallery could not be read or saved.</summary>
+    private void UpdateDataNotice()
+    {
+        var problems = DataFileProblems.Current;
+        DataNotice.Title = problems.Count == 1 ? "There is a problem with one of the app's files" : "There is a problem with the app's files";
+        DataNotice.Message = string.Join(Environment.NewLine, problems.Select(p => p.Problem switch
+        {
+            DataFileProblem.NotRead => $"{p.File} could not be read, probably because another program is using it. The app started without it and "
+                + "will not save over it, so what it holds is safe, but changes made now are lost on exit. Close that program and start the app again.",
+            DataFileProblem.Damaged => $"{p.File} is damaged. The app started without it; the old file is kept as {p.File}.bad in {AppPaths.DataFolder}.",
+            _ => $"The last changes could not be saved to {p.File}, probably because another program is using it. They will be saved with the next change."
+        }));
+        DataNotice.IsOpen = problems.Count > 0;
     }
 
     private void UpdateStatus()

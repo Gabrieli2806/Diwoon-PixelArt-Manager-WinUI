@@ -89,6 +89,8 @@ From a terminal:
 curl --data "Build done" "http://127.0.0.1:10119/notify?icon=check&color=3DDC84"
 ```
 
+Requests that carry an `Origin` header (the ones a web page makes) and bodies over 32 MB are refused.
+
 ## Requirements
 
 Windows 10 version 1809 or newer, x64, with Bluetooth. Nothing else to install.
@@ -109,6 +111,7 @@ Needs the .NET 10 SDK.
 ```powershell
 dotnet build DiwoonPixelArtManager\DiwoonPixelArtManager.csproj -c Debug -p:Platform=x64 -r win-x64
 dotnet publish DiwoonPixelArtManager\DiwoonPixelArtManager.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained -o publish\win-x64
+dotnet test tests\DiwoonPixelArtManager.Tests\DiwoonPixelArtManager.Tests.csproj -p:Platform=x64
 ```
 
 ## Community

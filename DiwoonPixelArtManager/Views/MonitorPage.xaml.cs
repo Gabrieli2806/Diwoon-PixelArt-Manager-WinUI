@@ -27,12 +27,25 @@ public sealed partial class MonitorPage : Page
         DurationBox.Value = s.AlertSeconds;
         _loaded = true;
 
-        SystemMonitorService.Instance.SampleUpdated += sample => DispatcherQueue.TryEnqueue(() => Show(sample));
+        SystemMonitorService.Instance.SampleUpdated += sample => DispatcherQueue.TryEnqueue(() =>
+        {
+            // The page stays in memory after leaving it; nobody sees it then, nor with the window hidden.
+            if (IsLoaded && App.IsWindowShown) Show(sample);
+        });
+        Loaded += (_, _) => ShowLatest();
+        App.MainWindow.AppWindow.Changed += (_, e) =>
+        {
+            if (e.DidVisibilityChange && IsLoaded && App.IsWindowShown) ShowLatest();
+        };
         _player.StateChanged += () => DispatcherQueue.TryEnqueue(UpdateToggle);
         _settings.SettingsChanged += UpdateNotifyExample;
-        if (SystemMonitorService.Instance.Latest is { } latest) Show(latest);
         UpdateToggle();
         UpdateNotifyExample();
+    }
+
+    private void ShowLatest()
+    {
+        if (SystemMonitorService.Instance.Latest is { } latest) Show(latest);
     }
 
     private void Show(SystemSample sample)
@@ -91,6 +104,12 @@ public sealed partial class MonitorPage : Page
     {
         var url = LhmUrlBox.Text.Trim();
         if (url == _settings.Settings.LibreHardwareMonitorUrl) return;
+        if (url.Length > 0 && !SystemMonitorService.TryParseAddress(url, out _))
+        {
+            ShowMessage(InfoBarSeverity.Warning, "This address is not valid",
+                "Type it complete, for example http://localhost:8085/data.json. The previous address is still in use.");
+            return;
+        }
         _settings.Settings.LibreHardwareMonitorUrl = url;
         _settings.Save();
     }

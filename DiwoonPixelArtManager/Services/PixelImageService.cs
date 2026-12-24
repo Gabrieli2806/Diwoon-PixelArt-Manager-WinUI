@@ -10,6 +10,18 @@ namespace DiwoonPixelArtManager.Services;
 public sealed record DisplayArt(int Size, IReadOnlyList<byte[]> Frames, IReadOnlyList<int> DelaysMs)
 {
     public bool IsAnimated => Frames.Count > 1;
+
+    /// <summary>
+    /// The same animation with at most <paramref name="maxFrames"/> frames. Keeps its length: frames are sampled evenly
+    /// and each kept one lasts longer.
+    /// </summary>
+    public DisplayArt LimitFrames(int maxFrames)
+    {
+        if (Frames.Count <= maxFrames) return this;
+        double step = (double)Frames.Count / maxFrames;
+        var picked = Enumerable.Range(0, maxFrames).Select(i => (int)(i * step)).ToList();
+        return new DisplayArt(Size, picked.Select(i => Frames[i]).ToList(), picked.Select(i => (int)(DelaysMs[i] * step)).ToList());
+    }
 }
 
 /// <summary>Premultiplied BGRA pixels, the format WriteableBitmap expects.</summary>
@@ -31,9 +43,12 @@ public static class PixelImageService
     public static async Task<ImageInfo> ReadInfoAsync(string path)
     {
         using var stream = File.OpenRead(path).AsRandomAccessStream();
-        var decoder = await CreateDecoderAsync(stream);
-        var (width, height) = await CanvasSizeAsync(decoder);
-        return new ImageInfo(width, height, (int)decoder.FrameCount);
+        return await ReadImageAsync(async () =>
+        {
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            var (width, height) = await CanvasSizeAsync(decoder);
+            return new ImageInfo(width, height, (int)decoder.FrameCount);
+        });
     }
 
     public static async Task<DisplayArt> LoadForDisplayAsync(string path, int size, ScalingMode scaling, FitMode fit)
@@ -54,12 +69,12 @@ public static class PixelImageService
     public static async Task<BgraBitmap> ThumbnailAsync(string path, int size)
     {
         using var stream = File.OpenRead(path).AsRandomAccessStream();
-        var decoder = await CreateDecoderAsync(stream);
-        var (width, height) = await CanvasSizeAsync(decoder);
-        var first = (await DecodeFramesAsync(decoder, width, height, firstOnly: true))[0].Pixels;
-        bool isPixelArt = Math.Max(width, height) <= size;
-        var pixels = ImageResizer.Resize(first, width, height, size, FitMode.Fit, smooth: !isPixelArt);
-        return new BgraBitmap(size, size, pixels);
+        var frames = await DecodeAsync(stream, firstOnly: true, (pixels, width, height) =>
+        {
+            bool isPixelArt = Math.Max(width, height) <= size;
+            return ImageResizer.Resize(pixels, width, height, size, FitMode.Fit, smooth: !isPixelArt);
+        });
+        return new BgraBitmap(size, size, frames[0].Image);
     }
 
     /// <summary>Every frame of <paramref name="art"/> enlarged by an integer factor so each LED stays a sharp square.</summary>
@@ -88,26 +103,51 @@ public static class PixelImageService
 
     private static async Task<DisplayArt> ConvertForDisplayAsync(IRandomAccessStream stream, int size, ScalingMode scaling, FitMode fit)
     {
-        var decoder = await CreateDecoderAsync(stream);
-        var (width, height) = await CanvasSizeAsync(decoder);
-        var frames = await DecodeFramesAsync(decoder, width, height, firstOnly: false);
-
-        var rgbFrames = frames
-            .Select(f => ImageResizer.ToRgbOverBlack(ImageResizer.Resize(f.Pixels, width, height, size, fit, scaling == ScalingMode.Smooth)))
-            .ToList();
+        var frames = await DecodeAsync(stream, firstOnly: false, (pixels, width, height) =>
+            ImageResizer.ToRgbOverBlack(ImageResizer.Resize(pixels, width, height, size, fit, scaling == ScalingMode.Smooth)));
         var delays = frames.Select(f => f.DelayMs <= 0 ? DefaultFrameDelayMs : Math.Max(f.DelayMs, MinFrameDelayMs)).ToList();
-        return new DisplayArt(size, rgbFrames, delays);
+        return new DisplayArt(size, frames.Select(f => f.Image).ToList(), delays);
     }
 
-    private static async Task<BitmapDecoder> CreateDecoderAsync(IRandomAccessStream stream)
+    /// <summary>Converts art made for one display size to another, for pictures whose file is not at hand.</summary>
+    public static DisplayArt Resize(DisplayArt art, int size, ScalingMode scaling)
+    {
+        if (art.Size == size) return art;
+        var frames = art.Frames.Select(rgb =>
+        {
+            var bgra = new byte[art.Size * art.Size * 4];
+            for (int i = 0, j = 0; j < bgra.Length; i += 3, j += 4)
+                (bgra[j], bgra[j + 1], bgra[j + 2], bgra[j + 3]) = (rgb[i + 2], rgb[i + 1], rgb[i], 255);
+            return ImageResizer.ToRgbOverBlack(ImageResizer.Resize(bgra, art.Size, art.Size, size, FitMode.Stretch, scaling == ScalingMode.Smooth));
+        }).ToList();
+        return new DisplayArt(size, frames, art.DelaysMs);
+    }
+
+    /// <summary>
+    /// Decodes the frames one at a time and keeps only what <paramref name="convert"/> makes of each, so a long GIF does
+    /// not hold every frame at its original size. The pixels it gets (premultiplied BGRA, width, height) are only valid during the call.
+    /// </summary>
+    internal static Task<List<DecodedFrame<T>>> DecodeAsync<T>(IRandomAccessStream stream, bool firstOnly, Func<byte[], int, int, T> convert) =>
+        ReadImageAsync(async () =>
+        {
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            var (width, height) = await CanvasSizeAsync(decoder);
+            return await DecodeFramesAsync(decoder, width, height, firstOnly, convert);
+        });
+
+    /// <summary>
+    /// Runs the Windows decoder and reports what it cannot read as <see cref="InvalidDataException"/>. A damaged file
+    /// can open well, header and all, and fail only when its pixels are read.
+    /// </summary>
+    private static async Task<T> ReadImageAsync<T>(Func<Task<T>> read)
     {
         try
         {
-            return await BitmapDecoder.CreateAsync(stream);
+            return await read();
         }
         catch (Exception ex) when (ex is COMException or ArgumentException)
         {
-            throw new InvalidDataException("This file is not an image format Windows can read.", ex);
+            throw new InvalidDataException("This file is damaged or is not an image format Windows can read.", ex);
         }
     }
 
@@ -125,20 +165,20 @@ public static class PixelImageService
         return ((int)decoder.OrientedPixelWidth, (int)decoder.OrientedPixelHeight);
     }
 
-    private sealed record DecodedFrame(byte[] Pixels, int DelayMs);
+    internal sealed record DecodedFrame<T>(T Image, int DelayMs);
 
     /// <summary>Decodes frames as premultiplied BGRA at the canvas size. GIF frames are composited the way a browser plays them.</summary>
-    private static async Task<List<DecodedFrame>> DecodeFramesAsync(BitmapDecoder decoder, int width, int height, bool firstOnly)
+    private static async Task<List<DecodedFrame<T>>> DecodeFramesAsync<T>(BitmapDecoder decoder, int width, int height, bool firstOnly, Func<byte[], int, int, T> convert)
     {
         if (!IsGif(decoder))
         {
             var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
                 new BitmapTransform(), ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb);
-            return [new DecodedFrame(data.DetachPixelData(), 0)];
+            return [new DecodedFrame<T>(convert(data.DetachPixelData(), width, height), 0)];
         }
 
         var canvas = new byte[width * height * 4];
-        var result = new List<DecodedFrame>();
+        var result = new List<DecodedFrame<T>>();
         uint count = firstOnly ? 1 : decoder.FrameCount;
         for (uint i = 0; i < count; i++)
         {
@@ -165,7 +205,7 @@ public static class PixelImageService
                     Array.Copy(pixels, src, canvas, ((top + y) * width + left + x) * 4, 4);
                 }
             }
-            result.Add(new DecodedFrame((byte[])canvas.Clone(), delayMs));
+            result.Add(new DecodedFrame<T>(convert(canvas, width, height), delayMs));
 
             if (disposal == 2)
                 ClearRect(canvas, width, height, left, top, frameWidth, frameHeight);

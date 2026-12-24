@@ -59,7 +59,8 @@ internal static partial class AgentSources
         }
     }
 
-    private static bool IsRecent(string file, DateTime now)
+    /// <summary>Whether a transcript is still followed; a deleted one is not.</summary>
+    public static bool IsRecent(string file, DateTime now)
     {
         try { return now - File.GetLastWriteTimeUtc(file) < MaxSessionAge; }
         catch (IOException) { return false; }

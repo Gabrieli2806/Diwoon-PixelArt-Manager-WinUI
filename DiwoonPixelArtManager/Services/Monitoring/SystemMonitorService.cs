@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net.Http;
 using System.Text.Json;
@@ -47,26 +48,22 @@ public sealed partial class SystemMonitorService
     {
         if (_started) return;
         _started = true;
-        _ = Task.Run(LoopAsync);
+        _ = BackgroundLoop.Start("Reading the PC sensors",
+            () => TimeSpan.FromSeconds(Math.Clamp(SettingsService.Instance.Settings.MonitorIntervalSeconds, 1, 60)), SampleAsync);
     }
 
-    private async Task LoopAsync()
+    private async Task SampleAsync()
     {
-        _native = new NativeSensors();
-        while (true)
-        {
-            var sample = await ReadAsync();
-            Latest = sample;
-            SampleUpdated?.Invoke(sample);
-            int seconds = Math.Clamp(SettingsService.Instance.Settings.MonitorIntervalSeconds, 1, 60);
-            await Task.Delay(TimeSpan.FromSeconds(seconds));
-        }
+        _native ??= new NativeSensors();
+        var sample = await ReadAsync();
+        Latest = sample;
+        SampleUpdated?.Invoke(sample);
     }
 
     private async Task<SystemSample> ReadAsync()
     {
         var native = _native!.Read();
-        var lhm = await ReadLibreHardwareMonitorAsync();
+        var lhm = await ReadLibreHardwareMonitorAsync(SettingsService.Instance.Settings.LibreHardwareMonitorUrl);
         return new SystemSample(
             lhm?.Cpu ?? TrustedAcpi(native.AcpiTemperature),
             lhm?.Gpu ?? native.GpuTemperature,
@@ -84,10 +81,14 @@ public sealed partial class SystemMonitorService
         return _acpiMoves ? value : null;
     }
 
-    private async Task<(double? Cpu, double? Gpu)?> ReadLibreHardwareMonitorAsync()
+    /// <summary>A complete http or https address; "localhost:8085/data.json" is not one ("localhost" would be its scheme).</summary>
+    public static bool TryParseAddress(string? text, [NotNullWhen(true)] out Uri? address) =>
+        Uri.TryCreate(text?.Trim(), UriKind.Absolute, out address)
+        && (address.Scheme == Uri.UriSchemeHttp || address.Scheme == Uri.UriSchemeHttps);
+
+    internal async Task<(double? Cpu, double? Gpu)?> ReadLibreHardwareMonitorAsync(string? address)
     {
-        var url = SettingsService.Instance.Settings.LibreHardwareMonitorUrl;
-        if (string.IsNullOrWhiteSpace(url) || DateTime.UtcNow < _lhmRetryAt) return null;
+        if (!TryParseAddress(address, out var url) || DateTime.UtcNow < _lhmRetryAt) return null;
         try
         {
             using var document = JsonDocument.Parse(await Http.GetStringAsync(url));
@@ -110,7 +111,8 @@ public sealed partial class SystemMonitorService
             && sensorId.Contains("/temperature/", StringComparison.OrdinalIgnoreCase)
             && node.TryGetProperty("Value", out var value) && ParseNumber(value.GetString()) is { } number)
         {
-            result.Add((sensorId, node.GetProperty("Text").GetString() ?? "", number));
+            var name = node.TryGetProperty("Text", out var text) ? text.GetString() : null;
+            result.Add((sensorId, name ?? "", number));
         }
         if (node.TryGetProperty("Children", out var children))
             foreach (var child in children.EnumerateArray())

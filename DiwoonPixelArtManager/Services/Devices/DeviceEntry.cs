@@ -25,6 +25,9 @@ public interface IDisplayTransport : IDisposable
 
     Task ConnectAsync();
 
+    /// <summary>Completes when the connection ends, on either side, even if nothing is being sent.</summary>
+    Task Closed { get; }
+
     /// <summary>Shows a picture. Returns false when an animation had to be reduced to its first frame.</summary>
     Task<bool> ShowArtAsync(DisplayArt art);
 

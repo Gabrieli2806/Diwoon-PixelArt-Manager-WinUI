@@ -115,6 +115,18 @@
                 </Grid>
             </Border>
 
+            <Border Style="{StaticResource CardStyle}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <FontIcon Glyph="&#xE945;" Style="{StaticResource CardIcon}" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="Faster Bluetooth animations (experimental)" Style="{StaticResource CardTitle}" />
+                        <TextBlock Text="Sends only the colors each frame uses, so GIFs and scrolling alerts reach 16 × 16 displays sooner. Not tried on a real display yet: turn it off if animations look wrong."
+                                   Style="{StaticResource CardDescription}" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="CompactToggle" Grid.Column="2" Toggled="Toggle_Changed" />
+                </Grid>
+            </Border>
+
             <!-- Startup -->
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" Margin="0,8,0,4">
                 <FontIcon Glyph="&#xE7E8;" Style="{StaticResource SectionIcon}" />

@@ -20,8 +20,10 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
-        UnhandledException += (_, e) => AppLog.Write("Unhandled", e.Exception);
-        TaskScheduler.UnobservedTaskException += (_, e) => AppLog.Write("Unobserved task", e.Exception);
+        // The first one covers the window's code, the second every other thread. Either way the app closes afterwards.
+        UnhandledException += (_, e) => AppLog.WriteDetailed($"Unhandled error, closing. {e.Message}", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => AppLog.WriteDetailed("Unhandled error in the background, closing", (Exception)e.ExceptionObject);
+        TaskScheduler.UnobservedTaskException += (_, e) => AppLog.WriteDetailed("Unobserved task", e.Exception);
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
@@ -34,6 +36,11 @@ public partial class App : Application
             Current.Exit();
             return;
         }
+
+        // Started with Windows: the Run entry passes --minimized, the package's startup task has its own activation kind.
+        bool atLogon = Environment.GetCommandLineArgs().Contains(StartupService.MinimizedArgument)
+            || AppInstance.GetCurrent().GetActivatedEventArgs().Kind == ExtendedActivationKind.StartupTask;
+        LogStart(atLogon);
 
         SettingsService.Instance.AttachToUiThread();
         MainWindow = new Window
@@ -65,6 +72,7 @@ public partial class App : Application
         _tray.MenuRequested += ShowTrayMenu;
         _tray.SessionLocked += AlertService.Instance.OnSessionLocked;
         _tray.SessionUnlocked += AlertService.Instance.OnSessionUnlocked;
+        _tray.SessionEnding += () => AppLog.Write("Closing: the Windows session ends");
 
         StartupService.RefreshPath();
         SystemMonitorService.Instance.Start();
@@ -76,12 +84,22 @@ public partial class App : Application
         HttpBridgeService.Instance.ApplySettings();
         _ = DivoomConnection.Instance.ConnectToLastDeviceAsync();
 
-        // Started with Windows: the Run entry passes --minimized, the package's startup task has its own activation kind.
-        bool atLogon = Environment.GetCommandLineArgs().Contains(StartupService.MinimizedArgument)
-            || AppInstance.GetCurrent().GetActivatedEventArgs().Kind == ExtendedActivationKind.StartupTask;
         if (!atLogon)
             MainWindow.Activate();
     }
+
+    /// <summary>Which build runs and how it started. The version alone does not tell two local builds apart, so its date goes too.</summary>
+    private static void LogStart(bool atLogon)
+    {
+        var version = typeof(App).Assembly.GetName().Version?.ToString(3);
+        var built = File.GetLastWriteTime(Path.Combine(AppContext.BaseDirectory, "DiwoonPixelArtManager.dll"));
+        AppLog.Write($"Started: version {version}, built {built:yyyy-MM-dd HH:mm}, {RuntimeInformation.ProcessArchitecture}"
+            + $"{(StartupService.IsPackaged ? ", packaged" : "")}, Windows {Environment.OSVersion.Version}{(atLogon ? ", at sign-in" : "")}");
+    }
+
+    /// <summary>False while the window is in the notification area or minimized. Pages draw no previews then.</summary>
+    public static bool IsWindowShown => MainWindow is { } window && window.AppWindow.IsVisible
+        && window.AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
 
     private static async Task StartNowPlayingAsync()
     {
@@ -190,7 +208,7 @@ public partial class App : Application
     {
         if (_exiting || !SettingsService.Instance.Settings.CloseToTray)
         {
-            Shutdown();
+            Shutdown(_exiting ? "Exit in the tray menu" : "window closed");
             return;
         }
         args.Cancel = true;
@@ -203,8 +221,9 @@ public partial class App : Application
         MainWindow.Close();
     }
 
-    private void Shutdown()
+    private void Shutdown(string reason)
     {
+        AppLog.Write($"Closing: {reason}");
         _tray?.Dispose();
         _tray = null;
         HttpBridgeService.Instance.Stop();

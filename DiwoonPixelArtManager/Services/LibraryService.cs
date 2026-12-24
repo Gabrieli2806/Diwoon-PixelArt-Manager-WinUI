@@ -18,12 +18,12 @@ public sealed class LibraryService
     /// <summary>Images read at the same time when adding; reading is mostly waiting on the disk.</summary>
     private const int ReadParallelism = 6;
 
-    private readonly string _path = Path.Combine(AppPaths.DataFolder, "library.json");
+    private readonly DataFile<List<LibraryItem>> _file = new("library.json", JsonOptions);
     private readonly List<LibraryItem> _items;
     private readonly HashSet<string> _known = new(StringComparer.OrdinalIgnoreCase);
 
     // Names given to folders inside the app, by folder path. The folders on disk keep their own names.
-    private readonly string _namesPath = Path.Combine(AppPaths.DataFolder, "folder-names.json");
+    private readonly DataFile<Dictionary<string, string>> _namesFile = new("folder-names.json", JsonOptions);
     private readonly Dictionary<string, string> _folderNames;
 
     public IReadOnlyList<LibraryItem> Items => _items;
@@ -33,24 +33,10 @@ public sealed class LibraryService
 
     private LibraryService()
     {
-        _items = Load();
+        _items = _file.Load();
         foreach (var item in _items) _known.Add(item.Path);
-        _folderNames = LoadNames();
-    }
-
-    private Dictionary<string, string> LoadNames()
-    {
-        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            if (File.Exists(_namesPath) && JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(_namesPath), JsonOptions) is { } saved)
-                foreach (var (folder, name) in saved) names[folder] = name;
-        }
-        catch (JsonException ex)
-        {
-            AppLog.Write("Reading folder names failed", ex);
-        }
-        return names;
+        _folderNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (folder, name) in _namesFile.Load()) _folderNames[folder] = name;
     }
 
     /// <summary>
@@ -64,27 +50,11 @@ public sealed class LibraryService
             _folderNames.Remove(folder);
         else
             _folderNames[folder] = name;
-        AppPaths.WriteAllTextSafely(_namesPath, JsonSerializer.Serialize(_folderNames, JsonOptions));
+        _namesFile.Save(_folderNames);
         Changed?.Invoke();
     }
 
-    private List<LibraryItem> Load()
-    {
-        try
-        {
-            if (File.Exists(_path))
-                return JsonSerializer.Deserialize<List<LibraryItem>>(File.ReadAllText(_path), JsonOptions) ?? [];
-        }
-        catch (JsonException ex)
-        {
-            // A damaged library file starts an empty library instead of blocking the start; keep a copy to inspect.
-            AppLog.Write("Reading the library failed", ex);
-            try { File.Copy(_path, _path + ".bad", overwrite: true); } catch (IOException) { }
-        }
-        return [];
-    }
-
-    private void Save() => AppPaths.WriteAllTextSafely(_path, JsonSerializer.Serialize(_items, JsonOptions));
+    private void Save() => _file.Save(_items);
 
     /// <summary>The folders the user added, by name.</summary>
     public IReadOnlyList<LibraryFolder> Folders => _items

@@ -12,6 +12,7 @@ public sealed partial class GalleryPage : Page
     private const int ThumbnailSize = 128;
     private const int PreviewSize = 256;
     private const string RootName = "Gallery";
+    private static readonly TimeSpan HiddenPreviewCheck = TimeSpan.FromMilliseconds(500);
 
     private readonly LibraryService _library = LibraryService.Instance;
     private readonly DivoomConnection _connection = DivoomConnection.Instance;
@@ -296,6 +297,12 @@ public sealed partial class GalleryPage : Page
     private void AnimationTimer_Tick(object? sender, object e)
     {
         if (_previewArt is null || _previewFrames.Count == 0) return;
+        if (!IsLoaded || !App.IsWindowShown)
+        {
+            // Nobody sees it: look again in a while instead of playing.
+            _animationTimer.Interval = HiddenPreviewCheck;
+            return;
+        }
         _previewFrame = (_previewFrame + 1) % _previewFrames.Count;
         PreviewImage.Source = _previewFrames[_previewFrame];
         _animationTimer.Interval = TimeSpan.FromMilliseconds(_previewArt.DelaysMs[_previewFrame]);

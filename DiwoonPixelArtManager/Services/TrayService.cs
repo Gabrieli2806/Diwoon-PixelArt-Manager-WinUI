@@ -6,7 +6,7 @@ namespace DiwoonPixelArtManager.Services;
 public sealed record TrayMenuItem(string? Text, string? Glyph = null, Action? Action = null, bool Checked = false, string? Detail = null);
 
 /// <summary>
-/// Notification-area icon with its menu, and Windows lock / unlock events. Both arrive as messages
+/// Notification-area icon with its menu, and Windows lock, unlock and sign-out events. They arrive as messages
 /// to a hidden window created on the UI thread, so the callbacks also run on the UI thread.
 /// </summary>
 public sealed partial class TrayService : IDisposable
@@ -14,6 +14,7 @@ public sealed partial class TrayService : IDisposable
     private const int WmApp = 0x8000;
     private const int TrayCallback = WmApp + 1;
     private const int WmWtsSessionChange = 0x02B1;
+    private const int WmEndSession = 0x0016;
     private const int WmLButtonUp = 0x0202;
     private const int WmRButtonUp = 0x0205;
     private const int WtsSessionLock = 0x7;
@@ -30,6 +31,9 @@ public sealed partial class TrayService : IDisposable
     public event Action? OpenRequested;
     public event Action? SessionLocked;
     public event Action? SessionUnlocked;
+
+    /// <summary>The user is signing out or the PC is shutting down or restarting; Windows closes the app right after.</summary>
+    public event Action? SessionEnding;
 
     /// <summary>Right click on the icon, with the pointer position in screen pixels.</summary>
     public event Action<int, int>? MenuRequested;
@@ -89,6 +93,7 @@ public sealed partial class TrayService : IDisposable
             else if ((int)wParam == WtsSessionUnlock) SessionUnlocked?.Invoke();
             return IntPtr.Zero;
         }
+        if (message == WmEndSession && wParam != IntPtr.Zero) SessionEnding?.Invoke();
         if (message == _taskbarCreated)
         {
             // Explorer restarted: the icon must be added again.

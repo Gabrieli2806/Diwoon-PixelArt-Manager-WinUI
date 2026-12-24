@@ -192,34 +192,40 @@ public sealed partial class DevicePage : Page
     private async void Cloud_Click(object sender, RoutedEventArgs e) => await RunBluetoothAsync(DivoomProtocol.CloudChannel());
 
     private async void WifiChannel_Click(object sender, RoutedEventArgs e) =>
-        await RunWifiAsync(w => w.SetChannelAsync((WifiChannel)WifiChannelCombo.SelectedIndex));
+        await RunWifiAsync(WifiChannelCombo.SelectedIndex, (w, channel) => w.SetChannelAsync((WifiChannel)channel));
 
     private async void ClockFace_Click(object sender, RoutedEventArgs e) =>
-        await RunWifiAsync(w => w.SetClockFaceAsync(double.IsNaN(ClockFaceBox.Value) ? 0 : (int)ClockFaceBox.Value));
+        await RunWifiAsync(double.IsNaN(ClockFaceBox.Value) ? 0 : (int)ClockFaceBox.Value, (w, face) => w.SetClockFaceAsync(face));
 
     private async void WifiVisualizer_Click(object sender, RoutedEventArgs e) =>
-        await RunWifiAsync(w => w.SetVisualizerAsync(WifiVisualizerCombo.SelectedIndex));
+        await RunWifiAsync(WifiVisualizerCombo.SelectedIndex, (w, index) => w.SetVisualizerAsync(index));
 
-    private async void Scoreboard_Click(object sender, RoutedEventArgs e) =>
-        await RunAsync(t => t.ShowScoreboardAsync(ScoreOf(RedScoreBox), ScoreOf(BlueScoreBox)));
+    private async void Scoreboard_Click(object sender, RoutedEventArgs e)
+    {
+        int red = ScoreOf(RedScoreBox), blue = ScoreOf(BlueScoreBox);
+        await RunAsync(t => t.ShowScoreboardAsync(red, blue));
+    }
 
     private static int ScoreOf(NumberBox box) => double.IsNaN(box.Value) ? 0 : (int)box.Value;
 
     private Task RunBluetoothAsync(byte[] packet) =>
         RunAsync(t => ((BluetoothTransport)t).SendAsync(packet));
 
-    private Task RunWifiAsync(Func<WifiTransport, Task> command) =>
-        RunAsync(t => command((WifiTransport)t));
+    /// <summary>The value is read from the page here: the command can run again later, away from the UI thread.</summary>
+    private Task RunWifiAsync(int value, Func<WifiTransport, int, Task> command) =>
+        RunAsync(t => command((WifiTransport)t, value));
 
-    /// <summary>Sends a command. Channel changes stop the slideshow or PC monitor, which would otherwise draw over them.</summary>
+    /// <summary>
+    /// Sends a command. Channel changes stop the slideshow or PC monitor, which would otherwise draw over them, and are
+    /// repeated after an alert, so <paramref name="command"/> must not read the page's controls.
+    /// </summary>
     private async Task RunAsync(Func<IDisplayTransport, Task> command, bool releasesDisplay = true)
     {
         CommandMessage.IsOpen = false;
-        if (releasesDisplay)
-            _player.ReleaseDisplay();
         try
         {
-            await _connection.RunAsync(command);
+            if (releasesDisplay) await _player.ShowChannelAsync(command);
+            else await _connection.RunAsync(command);
         }
         catch (InvalidOperationException ex)
         {
